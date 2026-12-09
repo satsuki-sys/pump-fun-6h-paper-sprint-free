@@ -4,8 +4,8 @@
 // next one) buy the launches whose opening tape looks like real crowd demand — at
 // least six distinct non-creator buyers already in, the creator's own buy small
 // (<= 2.5 SOL), no creator sell, no single large dump — then get out fast: take
-// profit at +15%, cut at -5%, trail 5% once up 8%, never hold past 12 slots, and
-// leave at once on a creator sell or on a real dump (10-slot net flow below -1 SOL). One small add
+// profit at +10%, cut at -6%, trail 4% once up 6%, never hold past 12 slots, and
+// leave at once on a creator sell or on negative 10-slot net flow. One small add
 // two slots after entry if the tape is still healthy. The bot is a pure function
 // of the batches it is fed: no clock, no randomness, no I/O, so the two grading
 // runs produce byte-identical action logs.
@@ -14,7 +14,7 @@
 // (capped at 1% of the mint's real SOL reserve — the harness's max order size),
 // add 0.04 SOL. Every buy and sell pays the curve fees (95 + 30 bps) plus the
 // 105,000 lamport transaction fee, so a round trip needs roughly +3% just to
-// break even; the +15% / -5% exits are set with that in mind.
+// break even; the +10% / -6% exits are set with that in mind.
 //
 // The hello message hands the bot its capital, caps, fees and latency; the batch
 // carries the slot, the events, the fills and the marks for that slot, and the
@@ -29,14 +29,14 @@ const STAKE = 80_000_000; // 0.08 SOL first buy
 const ADD_STAKE = 40_000_000; // 0.04 SOL add
 const MIN_BUY = 5_000_000; // 0.005 SOL smallest buy worth the tx fee
 const MAX_AGE = 1; // buy within 1 slot of creation
-const MIN_BUYERS = 6; // distinct non-creator buyers seen before entry
-const MAX_DEV_BUY = 2_500_000_000; // creator buy at most 2.5 SOL
-const MIN_REAL_SOL = 300_000_000; // curve must hold at least 0.3 SOL
+const MIN_BUYERS = 8; // distinct non-creator buyers seen before entry
+const MAX_DEV_BUY = 1_000_000_000; // creator buy at most 1 SOL
+const MIN_REAL_SOL = 500_000_000; // curve must hold at least 0.5 SOL
 const ADD_DELAY = 2; // add two slots after the first buy
-const TP_BPS = 1_500; // take profit +15%
-const SL_BPS = 500; // stop loss -5%
-const TRAIL_ARM_BPS = 800; // trailing stop arms at +8%
-const TRAIL_BPS = 500; // then exits on a 5% fall from the best value
+const TP_BPS = 1_000; // take profit +10%
+const SL_BPS = 600; // stop loss -6%
+const TRAIL_ARM_BPS = 600; // trailing stop arms at +6%
+const TRAIL_BPS = 400; // then exits on a 4% fall from the best value
 const MAX_HOLD = 12; // never hold past 12 slots
 const FLOW_WINDOW = 10; // slots of recent tape for the flow exits
 const BUY_SLIPPAGE_BPS = 10_000; // never refuse a buy for latency price moves
@@ -237,10 +237,9 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
     if (state.slot - h.openedSlot >= MAX_HOLD) exit = true;
     if (c !== undefined) {
       if (c.devSold && !h.devSoldAtOpen) exit = true;
-      // Only a real dump ends a hold early: a small negative 10-slot flow is
-      // ordinary noise on a fresh curve, and exiting on it cuts winners
-      // before they can reach the take-profit.
-      if (flow(c, state.slot).net < -1_000_000_000n) exit = true;
+      // A negative 10-slot net flow ends a hold early: on a fresh curve the
+      // tape turns fast, and riding it down costs more than the winners it saves.
+      if (flow(c, state.slot).net < 0n) exit = true;
     }
     if (!exit) continue;
     orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 10_000 });
@@ -287,10 +286,13 @@ function onBatch(state: BotState, batch: Batch): OrderInput[] {
     if (c.buyers.size < MIN_BUYERS) continue;
     if (c.bigSellBps > 2_000n) continue;
     if (c.bought > 0n && c.soldByOthers * BPS > c.bought * 5_000n) continue;
-    // Momentum confirmation: the price must not have fallen below its create
-    // price — a launch already fading in its first slot rarely recovers.
+    // Momentum confirmation: the price must already be up at least 2% from
+    // create — a launch already fading in its first slot rarely recovers.
     const runup = (curve.virtual_quote_reserves * c.vt0 * BPS) / (curve.virtual_token_reserves * c.vq0);
-    if (runup < BPS) continue;
+    if (runup < BPS + 200n) continue;
+    // No sells by anyone else yet: early profit-taking in the first slot is a
+    // bad sign for a launch this young.
+    if (c.soldByOthers > 0n) continue;
     const maxBuy = state.maxBuyLamports(c.mint);
     const amount = BigInt(STAKE) < maxBuy ? BigInt(STAKE) : maxBuy;
     if (amount < BigInt(MIN_BUY)) continue;
